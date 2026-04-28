@@ -1,0 +1,290 @@
+<?php
+
+// declare(strict_types=1);
+
+// header('Content-Type: application/json; charset=utf-8');
+
+// require_once __DIR__ . '/../core/connect.php';
+// require_once __DIR__ . '/../core/response.php';
+// require_once __DIR__ . '/../core/auth_required.php';
+
+// function strv($v): string {
+//     return trim((string)($v ?? ''));
+// }
+
+// function read_json_body(): array {
+//     static $cached = null;
+//     if ($cached !== null) {
+//         return $cached;
+//     }
+
+//     $raw = file_get_contents('php://input');
+//     if (!is_string($raw) || $raw === '') {
+//         $cached = [];
+//         return $cached;
+//     }
+
+//     $data = json_decode($raw, true);
+//     $cached = is_array($data) ? $data : [];
+//     return $cached;
+// }
+
+// function input_param(string $key) {
+//     if (isset($_GET[$key])) return $_GET[$key];
+//     if (isset($_POST[$key])) return $_POST[$key];
+//     $json = read_json_body();
+//     return $json[$key] ?? null;
+// }
+
+// try {
+//     // hotel/user are taken ONLY from token
+//     $hotel_id = (int)($auth_user['hotel_id'] ?? 0);
+//     $user_id  = (int)($auth_user['user_id'] ?? 0);
+
+//     if ($hotel_id <= 0 || $user_id <= 0) {
+//         json_fail('Unauthorized', 401);
+//     }
+
+//     // Optional
+//     $lang = strtolower(strv(input_param('lang') ?? 'en'));
+//     if ($lang !== 'ar' && $lang !== 'en') $lang = 'en';
+
+//     // Fixed status for this endpoint: CANCELED
+//     $status_db = 'CANCELED';
+
+//     // ✅ day filter: YYYY-MM-DD (default = today)
+//     $day = strv(input_param('day') ?? '');
+//     if ($day === '') {
+//         $day = date('Y-m-d');
+//     }
+//     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) {
+//         json_fail('Invalid day format. Use YYYY-MM-DD', 400);
+//     }
+
+//     // safety limit
+//     $limit = (int)(input_param('limit') ?? 200);
+//     if ($limit <= 0) $limit = 200;
+//     if ($limit > 500) $limit = 500;
+
+//     // -------------------------------------------------------------------------
+//     // 1) Base guest requests
+//     //    ✅ Return only requests for rooms inside areas assigned to current user
+//     // -------------------------------------------------------------------------
+//     $sql = "
+//         SELECT
+//             gr.req_id,
+//             gr.status,
+//             gr.created_at,
+//             gr.finished_at,
+//             gr.finished_by,
+//             gr.sla_minutes,
+//             gr.details,
+//             gr.reason_id,
+//             gr.request_type,
+//             gr.room_id,
+//             gr.dep_id,
+
+//             u.full_name AS created_by_name,
+//             uf.full_name AS finished_by_name,
+
+//             pos.position_name AS created_by_position,
+//             dep.dep_name AS created_by_department,
+
+//             r.room_no,
+//             IFNULL(rt.type_name, '') AS type_name,
+//             ra.area_name AS room_area,
+
+//             CASE
+//                 WHEN :lang = 'ar' THEN rs.reason_name_ar
+//                 ELSE rs.reason_name_en
+//             END AS reason_name,
+//             rs.reason_group,
+//             rs.default_department_id,
+
+//             IFNULL(c.comments_count, 0) AS comments_count,
+//             IFNULL(att.attachments_count, 0) AS attachments_count,
+//             IFNULL(ta.assignments_count, 0) AS assignments_count,
+//             IFNULL(ack.acknowledgements_count, 0) AS acknowledgements_count
+
+//         FROM guest_requests gr
+//         LEFT JOIN users u ON u.user_id = gr.created_by
+//         LEFT JOIN users uf ON uf.user_id = gr.finished_by
+
+//         LEFT JOIN users_departments ud
+//             ON ud.user_id = gr.created_by
+//             AND ud.hotel_id = :hotel_id
+//             AND ud.is_primary = 1
+
+//         LEFT JOIN positions pos ON pos.position_id = ud.position_id
+//         LEFT JOIN departments dep ON dep.dep_id = ud.dep_id
+
+//         LEFT JOIN rooms r ON r.room_id = gr.room_id
+//         LEFT JOIN room_types rt ON rt.type_id = r.type_id
+//         LEFT JOIN room_areas ra ON ra.area_id = r.area_id
+
+//         LEFT JOIN reasons rs ON rs.reason_id = gr.reason_id
+
+//         LEFT JOIN (
+//             SELECT entity_id, COUNT(*) AS comments_count
+//             FROM comments
+//             WHERE entity_type = 'GUEST_REQUEST' AND is_deleted = 0
+//             GROUP BY entity_id
+//         ) c ON c.entity_id = gr.req_id
+
+//         LEFT JOIN (
+//             SELECT entity_id, COUNT(*) AS attachments_count
+//             FROM attachments
+//             WHERE entity_type = 'GUEST_REQUEST'
+//             GROUP BY entity_id
+//         ) att ON att.entity_id = gr.req_id
+
+//         LEFT JOIN (
+//             SELECT task_id, COUNT(*) AS assignments_count
+//             FROM task_assignments
+//             WHERE task_type = 'guest_request'
+//             GROUP BY task_id
+//         ) ta ON ta.task_id = gr.req_id
+
+//         LEFT JOIN (
+//             SELECT entity_id, COUNT(*) AS acknowledgements_count
+//             FROM acknowledgements
+//             WHERE entity_type = 'GUEST_REQUEST' AND ack_type = 'AGREED'
+//             GROUP BY entity_id
+//         ) ack ON ack.entity_id = gr.req_id
+
+//         WHERE
+//             r.hotel_id = :hotel_id
+//             AND gr.status = :status_db
+//             AND DATE(gr.finished_at) = :day
+//             AND r.area_id IN (
+//                 SELECT DISTINCT ta2.task_id
+//                 FROM task_assignments ta2
+//                 WHERE ta2.hotel_id = :hotel_id
+//                   AND ta2.task_type = 'distributing_shift'
+//                   AND ta2.assigned_to = :user_id
+//                   AND ta2.completed_at IS NULL
+//             )
+
+//         ORDER BY gr.finished_at DESC, gr.req_id DESC
+//         LIMIT :limit
+//     ";
+
+//     $stmt = $pdo->prepare($sql);
+//     $stmt->bindValue(':hotel_id', $hotel_id, PDO::PARAM_INT);
+//     $stmt->bindValue(':user_id', $user_id, PDO::PARAM_INT);
+//     $stmt->bindValue(':status_db', $status_db, PDO::PARAM_STR);
+//     $stmt->bindValue(':lang', $lang, PDO::PARAM_STR);
+//     $stmt->bindValue(':day', $day, PDO::PARAM_STR);
+//     $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+//     $stmt->execute();
+
+//     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+//     if (empty($rows)) {
+//         json_ok([]);
+//     }
+
+//     // -------------------------------------------------------------------------
+//     // 2) Load ALL assignments for those requests
+//     // -------------------------------------------------------------------------
+//     $reqIds = array_values(array_unique(array_map(function($r){
+//         return (int)($r['req_id'] ?? 0);
+//     }, $rows)));
+
+//     $in = implode(',', array_fill(0, count($reqIds), '?'));
+
+//     $sqlAssign = "
+//         SELECT
+//             ta.task_id,
+//             ta.id AS assignment_id,
+//             ta.assigned_at,
+//             ta.assignment_type,
+//             ta.assigned_to,
+//             uto.full_name AS assigned_to_name,
+//             pto.position_name AS assigned_to_position,
+//             ta.assigned_by,
+//             uby.full_name AS assigned_by_name,
+//             pby.position_name AS assigned_by_position
+//         FROM task_assignments ta
+//         LEFT JOIN users uto ON uto.user_id = ta.assigned_to
+//         LEFT JOIN users uby ON uby.user_id = ta.assigned_by
+
+//         LEFT JOIN users_departments ud_to
+//                ON ud_to.user_id = ta.assigned_to
+//               AND ud_to.hotel_id = ?
+//         LEFT JOIN positions pto ON pto.position_id = ud_to.position_id
+
+//         LEFT JOIN users_departments ud_by
+//                ON ud_by.user_id = ta.assigned_by
+//               AND ud_by.hotel_id = ?
+//         LEFT JOIN positions pby ON pby.position_id = ud_by.position_id
+
+//         WHERE ta.task_type = 'guest_request'
+//           AND ta.hotel_id = ?
+//           AND ta.task_id IN ($in)
+//         ORDER BY ta.task_id ASC, ta.assigned_at DESC, ta.id DESC
+//     ";
+
+//     $params = array_merge([$hotel_id, $hotel_id, $hotel_id], $reqIds);
+//     $stmtA = $pdo->prepare($sqlAssign);
+//     $stmtA->execute($params);
+//     $aRows = $stmtA->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+//     $byReq = [];
+//     foreach ($aRows as $a) {
+//         $rid = (int)$a['task_id'];
+//         if (!isset($byReq[$rid])) $byReq[$rid] = [];
+//         $byReq[$rid][] = [
+//             'assignment_id' => isset($a['assignment_id']) ? (int)$a['assignment_id'] : null,
+//             'assigned_at' => $a['assigned_at'] ?? null,
+//             'assignment_type' => $a['assignment_type'] ?? null,
+//             'assigned_to' => isset($a['assigned_to']) ? (int)$a['assigned_to'] : null,
+//             'assigned_to_name' => $a['assigned_to_name'] ?? null,
+//             'assigned_to_position' => $a['assigned_to_position'] ?? null,
+//             'assigned_by' => isset($a['assigned_by']) ? (int)$a['assigned_by'] : null,
+//             'assigned_by_name' => $a['assigned_by_name'] ?? null,
+//             'assigned_by_position' => $a['assigned_by_position'] ?? null,
+//         ];
+//     }
+
+//     foreach ($rows as &$row) {
+//         $rid = (int)($row['req_id'] ?? 0);
+//         $list = $byReq[$rid] ?? [];
+
+//         $row['assignments_list'] = $list;
+
+//         if (!empty($list)) {
+//             $latest = $list[0];
+//             $row['assignment_id'] = $latest['assignment_id'];
+//             $row['assignment_type'] = $latest['assignment_type'];
+//             $row['assigned_at'] = $latest['assigned_at'];
+//             $row['assigned_to'] = $latest['assigned_to'];
+//             $row['assigned_to_name'] = $latest['assigned_to_name'];
+//             $row['assigned_to_position'] = $latest['assigned_to_position'];
+//             $row['assigned_by'] = $latest['assigned_by'];
+//             $row['assigned_by_name'] = $latest['assigned_by_name'];
+//             $row['assigned_by_position'] = $latest['assigned_by_position'];
+
+//             $row['is_assigned_to_me'] = ((int)$latest['assigned_to'] === $user_id) ? 1 : 0;
+//         } else {
+//             $row['assignment_id'] = null;
+//             $row['assignment_type'] = null;
+//             $row['assigned_at'] = null;
+//             $row['assigned_to'] = null;
+//             $row['assigned_to_name'] = null;
+//             $row['assigned_to_position'] = null;
+//             $row['assigned_by'] = null;
+//             $row['assigned_by_name'] = null;
+//             $row['assigned_by_position'] = null;
+//             $row['is_assigned_to_me'] = 0;
+//         }
+
+//         // Backward compatibility: keep images_count key for older clients
+//         $row['images_count'] = (int)($row['attachments_count'] ?? 0);
+//     }
+//     unset($row);
+
+//     json_ok($rows);
+
+// } catch (Throwable $e) {
+//     json_fail('Server error', 500);
+// }
